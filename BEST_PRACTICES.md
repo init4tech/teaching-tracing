@@ -212,9 +212,10 @@ async fn my_method(&self) {
 }
 ```
 
-When there are several arguments, you should consider skipping all of them, and
-then adding back only the ones you need. This makes the span more readable, and
-makes it clear which arguments are important.
+When there are several arguments, prefer listing what to skip rather than using
+`skip_all`. This lets `#[instrument]` auto-capture the relevant ones. See
+[Bare `fields()` footgun](#bare-fields-footgun) for why `skip_all` with `fields()` is
+error-prone.
 
 ```rust
 // avoid this
@@ -223,18 +224,55 @@ async fn my_method(&self, arg1: i32, arg2: String) {
 // ...
 }
 
-// instead do this
-#[instrument(skip_all, fields(arg1))]
-async fn my_method(&self, arg1: i32, arg2: String) {
-// ...
-}
-
-// this works too, but is not preferred, as it is not immediately clear
+// instead do this - skip what you don't want, arg1 auto-captures
 #[instrument(skip(self, arg2))]
 async fn my_method(&self, arg1: i32, arg2: String) {
 // ...
 }
 ```
+
+## **Bare `fields()` footgun**
+
+Using `fields(x)` with a bare identifier (no `=`, `%`, or `?`) does **not**
+capture the value of `x`. It creates a span field set to
+`tracing::field::Empty`. This is true regardless of whether `skip_all` is used.
+
+```rust
+// BROKEN - field `x` is Empty, not 42
+#[instrument(skip_all, fields(x))]
+fn example(x: i32) { }
+
+// ALSO BROKEN - fields(x) shadows the auto-captured parameter with Empty
+#[instrument(skip(self), fields(x))]
+fn example(&self, x: i32) { }
+
+// correct - skip what you don't want, x auto-captures
+#[instrument(skip(self))]
+fn example(&self, x: i32) { }
+
+// also correct - explicit value assignment
+#[instrument(skip_all, fields(x = x))]
+fn example(x: i32) { }
+
+// also correct - format hints capture the value
+#[instrument(skip_all, fields(%x))]
+fn example(x: i32) { }
+```
+
+Bare `fields()` is useful when combined with `Span::current().record()` later
+in the function body - this is the intended use case for deferred recording:
+
+```rust
+#[instrument(fields(result = tracing::field::Empty))]
+fn example() {
+    let result = do_work();
+    Span::current().record("result", result);
+}
+```
+
+This footgun is caught by the
+[`bare_instrument_fields`](https://github.com/init4tech/lints) lint, which
+runs automatically in CI for all repos using the shared actions.
 
 ## **Instrument futures, not `JoinHandle`s**
 
